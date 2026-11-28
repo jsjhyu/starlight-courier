@@ -12,7 +12,9 @@ WIDTH, HEIGHT = 960, 720
 LEFT, RIGHT, BOTTOM, TOP = -430, 430, -245, 230
 HOME = (0, -192)
 HOME_RADIUS = 49
-TARGET, CAPACITY, TIME_LIMIT = 12, 3, 75.0
+TARGET, CAPACITY = 12, 3
+# 난이도별 (제한 시간, 추격 속도 배율). NORMAL은 최초 버전과 같은 값이다.
+MODES = {'EASY': (100, 0.8), 'NORMAL': (75, 1.0), 'HARD': (60, 1.2)}
 PLAYER_SPEED, DASH_SPEED = 220, 540
 DASH_DURATION, DASH_COOLDOWN = 0.22, 3.0
 BG, FIELD, MINT = '#101d32', '#172b43', '#74efc5'
@@ -22,17 +24,18 @@ FONT = 'Arial'
 screen = None
 keys = set()
 state = 'title'
+mode = 'NORMAL'
 player = hud = overlay = notice = None
 stars, enemies, particles = [], [], []
 score = cargo = 0
 lives = 3
-remaining = TIME_LIMIT
+remaining = MODES[mode][0]
 cooldown = dash_left = invincible = 0.0
 notice_left = 0.0
 last_time = 0.0
 last_hud = None
 facing = (0, 1)
-best = 0  # 현재 실행 중의 최고 기록, 파일에 저장하지 않음
+best_by_mode = {name: 0 for name in MODES}  # 이번 실행에서의 최대 배달량
 
 
 def make_pen():
@@ -66,6 +69,10 @@ def distance(a, b):
 
 def level():
     return min(3, 1 + score // 4)
+
+
+def hunter_speed(index):
+    return (72 + level() * 13 + index * 6) * MODES[mode][1]
 
 
 def delivery_points(count):
@@ -137,13 +144,46 @@ def show_overlay(title, lines, footer):
     write(overlay, 0, -105, footer, 15, GOLD, bold=True)
 
 
+def show_title():
+    hud.clear()
+    overlay.clear()
+    rectangle(overlay, -354, -151, 708, 331, BG)
+    write(overlay, 0, 122, 'STARLIGHT COURIER', 26, WHITE, bold=True)
+    write(overlay, 0, 81, 'Carry up to 3 stars. Deliver 12 to HOME.', 15)
+    write(overlay, 0, 35, 'Choose a delivery shift with 1, 2 or 3', 15, MINT, bold=True)
+    for number, name in enumerate(MODES, start=1):
+        x = (number - 2) * 220
+        seconds, speed = MODES[name]
+        selected = name == mode
+        rectangle(overlay, x - 102, -62, 204, 77, '#28584f' if selected else FIELD)
+        write(overlay, x, -19, f'{number}  {name}', 16, MINT if selected else WHITE, bold=True)
+        write(overlay, x, -49, f'{seconds}s  /  hunters {speed:.1f}x', 12, WHITE)
+    write(overlay, 0, -121, f'ENTER  Start {mode} shift', 16, GOLD, bold=True)
+
+
+def select_mode(name):
+    global mode
+    if state == 'title' and name in MODES:
+        mode = name
+        show_title()
+
+
+def return_to_title():
+    global state
+    if state in ('won', 'lost'):
+        state = 'title'
+        keys.clear()
+        show_title()
+
+
 def draw_hud(force=False):
     global last_hud
-    display = (score, cargo, lives, math.ceil(remaining), math.ceil(cooldown), level(), state)
+    display = (score, cargo, lives, math.ceil(remaining), math.ceil(cooldown), level(), state, mode)
     if not force and display == last_hud:
         return
     last_hud = display
     hud.clear()
+    write(hud, 40, 310, f'{mode} SHIFT', 13, MINT, bold=True)
     write(hud, -444, 266, f'DELIVERED  {score:02d}/{TARGET}', 15, GOLD, 'left', True)
     write(hud, -190, 266, f'BAG  {cargo}/{CAPACITY}', 15, MINT, 'left', True)
     write(hud, -30, 266, f'LIFE  {lives}', 15, CORAL, 'left', True)
@@ -160,7 +200,7 @@ def start_game():
     overlay.clear()
     notice.clear()
     state, score, cargo, lives = 'playing', 0, 0, 3
-    remaining, cooldown, dash_left, invincible = TIME_LIMIT, 0, 0, 1.2
+    remaining, cooldown, dash_left, invincible = MODES[mode][0], 0, 0, 1.2
     facing, notice_left = (0, 1), 0
     player.goto(*HOME)
     player.setheading(90)
@@ -216,17 +256,18 @@ def focus_lost(event):
 
 
 def finish(won):
-    global state, best
+    global state
     state = 'won' if won else 'lost'
     keys.clear()
     hide_objects()
     player.hideturtle()
     notice.clear()
-    best = max(best, score)
+    best_by_mode[mode] = max(best_by_mode[mode], score)
     reason = 'All 12 stars are home!' if won else ('No lives left.' if lives <= 0 else 'Time is up.')
     show_overlay('DELIVERY COMPLETE!' if won else 'TRY AGAIN',
-                 [reason, f'Delivered  {score}/{TARGET}     Best this session  {best}',
-                  f'Time left  {math.ceil(remaining)}s'], 'Enter / R  Play again      Esc  Quit')
+                 [f'{mode}  |  {reason}',
+                  f'Delivered  {score}/{TARGET}     {mode} best  {best_by_mode[mode]}',
+                  f'Time left  {math.ceil(remaining)}s'], 'Enter / R  Retry      M  Choose mode      Esc  Quit')
     draw_hud(True)
 
 
@@ -295,7 +336,7 @@ def update(dt):
         px, py = player.position()
         # 기지 내부에는 들어오지 못하므로 잠깐 숨을 돌릴 수 있다.
         gap = max(1, distance((ex, ey), (px, py)))
-        speed = 72 + level() * 13 + i * 6
+        speed = hunter_speed(i)
         nx, ny = ex + (px - ex) / gap * speed * dt, ey + (py - ey) / gap * speed * dt
         if distance((nx, ny), HOME) >= 83:
             enemy.goto(nx, ny)
@@ -354,10 +395,12 @@ def main():
         enemy.color(CORAL)
         enemies.append(enemy)
     hud, notice, overlay = make_pen(), make_pen(), make_pen()
-    draw_hud(True)
-    show_overlay('STARLIGHT COURIER',
-                 ['Collect stars. Deliver them HOME.', 'Carry 3 at once. Deliver 12 in 75 seconds.',
-                  'Avoid hunters. Use Space to dash!'], 'Press ENTER to start')
+    player.hideturtle()
+    show_title()
+    for key, name in zip(('1', '2', '3'), MODES):
+        screen.onkeypress(lambda selected=name: select_mode(selected), key)
+    for key in ('m', 'M'):
+        screen.onkeypress(return_to_title, key)
     for key in ['Left', 'Right', 'Up', 'Down', 'w', 'a', 's', 'd', 'W', 'A', 'S', 'D']:
         screen.onkeypress(lambda k=key: set_key(k, True), key)
         screen.onkeyrelease(lambda k=key: set_key(k, False), key)
